@@ -1,4 +1,4 @@
-import {fresh,clock,syncRows,sourceKey,invalidate,estimate,prepareNext,total,plan,limits,timeLine,renderView,measure,brief,card,isValid,inferDates,parseJSONL,defaults} from './engine.js';
+import {fresh,clock,syncRows,sourceKey,invalidate,estimate,prepareNext,total,plan,limits,timeLine,renderView,measure,brief,card,isValid,inferDates,parseJSONL,defaults,expressionHint} from './engine.js';
 import {Index,analyze,selectMemories} from './search.js';
 import {getStore,nextJob,finishJob} from './journal.js';
 import {mount} from './panel.js';
@@ -132,15 +132,19 @@ async function before(chat,contextSize,abort,type){
     }
     const {v,why,room}=plan(st,rows,L,now);
     const prev=rows.slice(-5,-1).filter(r=>r.u).map(r=>r.t).join(' ').slice(-350);
-    let hit={items:[],reasons:[],top:[]};
+    let hit={items:[],reasons:[],top:[]},style='';
     if(last.u){
         const raw=await find(s,last.t,v.start,prev);
         if(s.closed||identity(context())!==s.key){abort(true);return;}
         hit=selectMemories(last.t,rows,st,v.start,now,raw,Math.min(room,raw.intent.memory?1800:360));
         if(raw.deadline)hit.reasons.push('索引未就绪或超时，本轮仅查记忆卡');
         const body=[timeLine(st,rows,now),...hit.items.map(r=>r.body)].join('\n');
-        if(total(v,rows)+estimate(body)<=L.hard){
-            v.injections.push({pos,id:last.id,body,refs:hit.items.map(r=>r.ref)});
+        const free=L.hard-total(v,rows)-estimate(body);
+        if(free>=0){
+            const hint=expressionHint(rows,v,st.opts.adaptiveStyle,free);
+            style=hint.habit?'本轮提醒 · '+hint.habit:hint.guide?'已加入表达引导':'';
+            v.injections.push({pos,id:last.id,body:hint.text?body+'\n'+hint.text:body,
+                styleGuide:hint.guide,habit:hint.habit,refs:hit.items.map(r=>r.ref)});
             st.used=st.used.filter(r=>r.pos<pos).slice(-80).concat(hit.items.map(h=>({id:h.ref,natural:h.natural,pos,at:now})));
         }
     }
@@ -149,7 +153,7 @@ async function before(chat,contextSize,abort,type){
     const rebuilt=renderView(v,chat,rows);
     if(n>L.hard||!rebuilt.includes(chat.at(-1)))throw Error('上下文超出预算，已保护本轮原文');
     chat.splice(0,chat.length,...rebuilt);
-    s.trace={n,L,why,ms:performance.now()-t0,hit,kept:rows.length-v.start};
+    s.trace={n,L,why,ms:performance.now()-t0,hit,style,kept:rows.length-v.start};
     pendingRequest={s,start:now,len:n,marker:v.base.slice(0,12)};
     if(n>=L.soft&&!prepared)setTimeout(()=>{
         if(!s.closed&&st.active===v&&st.opts.enabled){prepareNext(st,rows,L,now);void persist(s);ui?.refresh();}
@@ -246,7 +250,7 @@ async function settings(opts){
     if(!opts.enabled&&opts.profile)st.cursor=st.startAt=s.rows.length;
     if(!st.opts.enabled&&opts.enabled&&opts.profile)st.cursor=st.startAt=s.rows.length;
     s.paused=false;s.error='';
-    if(['mode','offset','rollover','target','reserve','hard','soft','enabled'].some(k=>opts[k]!==st.opts[k]))reset(s);
+    if(['mode','offset','rollover','target','reserve','hard','soft','enabled','adaptiveStyle'].some(k=>opts[k]!==st.opts[k]))reset(s);
     st.opts=opts;await persist(s);schedule(s);
 }
 async function importData(file){

@@ -55,7 +55,7 @@ export function mount(api){
             },hero,'cm-primary');
             if(ctx.mainApi!=='openai'){note('请在酒馆中选择 Chat Completion 连接。');btn.disabled=true;}
             note('只处理当前聊天的发送副本。原始记录由酒馆保存。');
-            section('本轮上下文 · v0.1.1');
+            section('本轮上下文 · v0.1.2');
             const box=el('div',null,'cm-box');
             const n=t?.measured?.input||t?.n||0, cap=s.budget?.L.cap??o.hard;
             const line=el('div',null,'cm-line',box);
@@ -161,18 +161,22 @@ export function mount(api){
             if(t){
                 const box=el('div',null,'cm-box');
                 pairs(box,[['插件组装',Math.round(t.ms)+' ms'],['理论前缀复用',t.measured?t.measured.percent+'%':'待测'],['实际缓存','未提供'],['窗口',t.why||'原窗口追加'],['快照标记',t.measured?(t.measured.found?'保留':'未找到'):'待测']]);
+                pairs(box,[['自然切换',o.adaptiveStyle?(t.style||'本轮无新提醒'):'关闭']]);
                 showHit(t.hit,page);
                 if(t.measured){
                     section('单轮费用试算');
-                    note('用量报价为示例。按量组根据缓存比例、输出和思考用量收取费用，此处仅作估算。');
+                    note('按账单填写计费用量和缓存读取占比。初始输入量为本地估算，默认零命中。示例价格可改，未计额外费用。');
                     const g=el('div',null,'cm-grid');
-                    const f=[['输入价 / 百万',0.375],['输出价 / 百万',1.88],['计费输出量',1000],['假设命中率 %',Math.floor(t.measured.percent)],['缓存价格除数',20],['按次价 / 元',0.01]].map(([k,v])=>field(g,k,v,'number'));
+                    const f=[['输入价 / 百万',0.375],['输出价 / 百万',1.875],['计费输入量',t.measured.input],['计费输出量',1000],['假设命中率 %',0],['缓存价格除数',20],['按次价 / 元',0.01]].map(([k,v])=>field(g,k,v,'number'));
                     const quote=el('div',null,'cm-box');
                     const calc=()=>{
                         quote.replaceChildren();
-                        const [ip,op,ot,percent,discount,per]=f.map(n=>+n.value);
+                        const [ip,op,it,ot,percent,discount,per]=f.map(n=>+n.value);
                         if(f.some(n=>!n.value||+n.value<0)||percent>100||discount<1){note('请检查价格和命中比例。',quote);return;}
-                        const p=t.measured.input*(1-percent/100+percent/100/discount)*ip/1e6+ot*op/1e6;
+                        const cold=(it*ip+ot*op)/1e6, saving=it*ip*(1-1/discount)/1e6;
+                        const p=cold-saving*percent/100;
+                        const threshold=cold<per?'零命中也更省':!saving||cold-saving>=per?'按次更省或持平':'超过约 '+((cold-per)/saving*100).toFixed(1)+'%';
+                        pairs(quote,[['零命中','¥'+cold.toFixed(5)],['按量更省的条件',threshold]]);
                         pairs(quote,[['只按输入输出估算','¥'+p.toFixed(5)],['按次','¥'+per.toFixed(5)],['每月 3000 轮差额','¥'+Math.abs(per-p).toFixed(2)+' · '+(p<per?'按量低':p>per?'按次低':'相同')]]);
                     };
                     f.forEach(n=>{n.step='any';n.oninput=calc;});calc();
@@ -192,12 +196,14 @@ export function mount(api){
             for(const [k,title] of Object.entries({target:'重建目标',soft:'软上限',hard:'硬上限',reserve:'预设与误差预留',gap:'空闲切换（分钟）',rollover:'生活换日（时）',offset:'UTC 时差',batch:'每批轮数',maxJobs:'每日总结上限'}))fields[k]=field(grid,title,o[k],'number');
             const mode=field(page,'时间模式',o.mode,'select',[['daily','现实日常'],['scene','连续剧情']]);
             const natural=field(page,'允许低频自然联想',o.natural,'checkbox');
+            const adaptiveStyle=field(page,'自然切换（闲聊与剧情）',o.adaptiveStyle,'checkbox');
+            note('闲聊可直接接话，剧情按需展开。本地检查最近 10 条角色回复，反复出现相同写法时偶尔提醒。不会改写原文或额外请求模型。');
             section('后台整理');
             const profile=field(page,'酒馆连接配置',o.profile,'select',[['','关闭 · 仅本地检索'],...api.profiles().map(p=>[p.id,p.name])]);
             note('选择后仅将此后新增的可见正文分批发给所选连接，可能产生费用。新消息优先，关闭页面时未完成任务下次继续。关闭整理会清空队列。');
             if(!api.profiles().length)note('没有可用连接。请在酒馆连接管理器中保存 Chat Completion 配置。');
             action('保存设置',async()=>{
-                const next={...o,mode:mode.value,natural:natural.checked,profile:profile.value};
+                const next={...o,mode:mode.value,natural:natural.checked,adaptiveStyle:adaptiveStyle.checked,profile:profile.value};
                 for(const [k,n] of Object.entries(fields)){
                     if(!n.value||!Number.isInteger(+n.value))throw Error('请填写整数');
                     next[k]=+n.value;

@@ -1,6 +1,6 @@
 // Standalone engine. All positions within a conversation are zero-based.
 export const defaults = { enabled:false, soft:48000, hard:64000, target:20000, reserve:4000,
-    rollover:6, offset:8, gap:120, mode:'daily', natural:true, profile:'', batch:10, price:0.01, maxJobs:12 };
+    rollover:6, offset:8, gap:120, mode:'daily', natural:true, adaptiveStyle:true, profile:'', batch:10, price:0.01, maxJobs:12 };
 export function fresh() {
     return {version:1, opts:{...defaults}, cards:[], anchors:{}, pending:null, active:null,
         cursor:null, used:[], manual:'', completed:0, jobs:{}, startAt:null, notes:[], suppressed:[]};
@@ -211,6 +211,35 @@ export function plan(state,rows,L,now) {
     }
     state.active=v;
     return {v,why,room:Math.max(0,L.hard-total(v,rows)-110)};
+}
+// Only append style guidance to a new turn. Older messages stay byte-for-byte stable.
+const styleGuide='〔表达〕保留角色惯用的措辞和脾气。闲聊时可以直接接话，话说完就停。情绪有分量时，顺着当下的感受说。共同演绎时，写出让局面或关系发生变化的细节。长短随情境和对方的明确要求而定。';
+const habits=[
+    [/顿了顿|停了停|停顿了|停了片刻|停顿片刻|停了一下|顿了一下|补了(?:一)?句|补上(?:一)?句|补充(?:道|了一句)/,3,'停顿和补话','两句连着说也自然，省去中间交代停顿或音量的旁白。'],
+    [/^.{0,45}(?:忍不住|不由得|不自觉地|不禁)/s,4,'开头的惯用修饰','让情绪从角色自己的措辞里透出来。'],
+    [/^(?:我|她|他)[^“「『"\n]{0,24}(?:抬|低下|看|望|伸|靠|摸|捏|揉|笑|眨|弯|抱|搂|凑|缩|愣|叹|偏|转|点头|摇头|垂|勾)/,6,'动作开场','若有话想说，可以从那句话开始。'],
+    [/[？?][”」』"’）)*。\s]*$/,6,'问句收尾','没有真想问的事，便停在自己的回应上。'],
+];
+export function expressionHint(rows,v,enabled,available){
+    const empty={text:'',guide:false,habit:''};
+    if(!enabled||available<=0)return empty;
+    const guide=!v.injections.some(j=>j.styleGuide);
+    let text=guide?styleGuide:'';
+    if(text&&estimate(text)>available)return empty;
+    const result={text,guide,habit:''};
+    const replies=[];
+    for(let i=rows.length-2;i>=0&&replies.length<10;i--){
+        if(!rows[i].u&&rows[i].t)replies.push({i,t:rows[i].t});
+    }
+    // Wait for three new replies after a reminder. Avoid inferring a habit from one turn.
+    if(replies.length<4||v.injections.some(j=>j.habit&&j.pos>replies[2].i))return result;
+    for(const [re,min,label,tip] of habits){
+        const hits=replies.filter(r=>re.test(r.t));
+        if(hits.length<min||hits[0].i<replies[2].i)continue;
+        const candidate=(text?text+'\n':'')+'〔仅本轮〕'+tip;
+        if(estimate(candidate)<=available)return {text:candidate,guide,habit:label};
+    }
+    return result;
 }
 export function timeLine(state,rows,now) {
     const x=clock(now,state.opts),prev=rows.at(-2)?.d;
