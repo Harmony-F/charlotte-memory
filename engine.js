@@ -49,15 +49,21 @@ export function estimate(s){
     return Math.ceil(count)+6;
 }
 export const brief=(s,n=150)=>s.replace(/<FileCite[^>]*>|<MemoryCite[^>]*>/gi,'').replace(/\s+/g,' ').trim().slice(0,n);
+function mediaCount(m){
+    const media=m.extra?.media;
+    if(Array.isArray(media))return media.length;
+    return media||m.extra?.image?1:0;
+}
 export function normalize(m,i=0){
     const t=(m.original_mes??m.mes??'').replace(/\r/g,'').trim(),u=!!m.is_user,d=timestamp(m.send_date);
-    return {t,u,d,i,id:fingerprint([u,d,t].join('|')),tokens:estimate(m.mes||t)+(m.extra?.media?.length||0)*1000};
+    const media=mediaCount(m);
+    return {t,u,d,i,media,id:fingerprint([u,d,t].join('|')),tokens:estimate(m.mes||t)+media*1000};
 }
 export function syncRows(cache,messages) {
     const rows=cache.rows||[], next=[]; let change=Math.min(rows.length,messages.length);
     for(let i=0;i<messages.length;i++){
         const m=messages[i],s=m.original_mes??m.mes??'',prev=rows[i];
-        if(prev && prev.source===s && prev.date===m.send_date && prev.u===!!m.is_user && prev.display===m.mes)next.push(prev);
+        if(prev && prev.source===s && prev.date===m.send_date && prev.u===!!m.is_user && prev.display===m.mes && prev.media===mediaCount(m))next.push(prev);
         else{
             const r=normalize(m,i);r.source=s;r.date=m.send_date;r.display=m.mes;
             if(r.id!==prev?.id||r.display!==prev?.display)change=Math.min(i,change);
@@ -127,13 +133,23 @@ export function snapshot(state,rows,start,budget,now) {
     }
     return {start,base:out.join('\n'),included,created:now,injections:[],last:0};
 }
-export function limits(opts,contextSize,overhead=0){
-    const cap=Math.min(opts.hard,contextSize>0?contextSize:opts.hard);
-    const reserve=Math.max(Math.min(opts.reserve,Math.floor(cap*.22)),overhead);
+function tokenCount(x){
+    return (typeof x==='number'||typeof x==='string'&&x.trim())&&Number.isFinite(+x)?Math.floor(+x):null;
+}
+const minimumBase=estimate(rules)+120;
+export function limits(opts,contextSize,overhead=0,settings={},lastTokens=0){
+    // The interceptor receives the input allowance AFTER reserving the reply.
+    const hook=tokenCount(contextSize),context=tokenCount(settings?.openai_max_context),reply=tokenCount(settings?.openai_max_tokens);
+    const configured=context>0&&reply!==null&&reply>=0?context-reply:null;
+    const cap=Math.max(0,Math.min(opts.hard,hook??Infinity,configured??Infinity));
+    const base=Math.min(opts.reserve,Math.floor(cap*.22));
+    // A prior request is only a hint. Do not let a stale estimate block this message.
+    const learned=tokenCount(overhead)||0;
+    const reserve=learned+lastTokens+minimumBase<=cap?Math.max(base,learned):base;
     const hard=cap-reserve;
     const soft=Math.min(Math.floor(hard*.83),opts.soft-reserve);
     const target=Math.min(Math.floor(hard*.58),opts.target-reserve);
-    return {cap,reserve,hard,soft:Math.max(512,soft),target:Math.max(512,target)};
+    return {cap,reserve,hard,hook,context,reply,configured,soft:Math.max(512,soft),target:Math.max(512,target)};
 }
 function windowStart(rows,budget){
     let n=0,i=rows.length;
@@ -160,7 +176,14 @@ export function prepareNext(state,rows,L,now){
 export function plan(state,rows,L,now) {
     const end=rows.length-1; if(end<0)throw Error('没有消息');
     let why='',v=state.active;
-    if(L.hard<700||rows[end].tokens+estimate(rules)+90>L.hard)throw Error('单条输入或预设超过安全预算。请缩短输入或调大上下文。');
+    const last=rows[end],required=last.tokens+minimumBase;
+    if(required>L.hard){
+        const original=estimate(last.t||'');
+        const reason=L.configured!==null&&L.configured<=0?'酒馆没有给输入留空间':
+            original+minimumBase>L.hard?'本轮可用空间不足':
+            last.media&&required-last.media*1000<=L.hard?'附件估算超过余量':'酒馆处理后的消息变长了，请检查附件或正则';
+        throw Error(reason+'。本条约 '+last.tokens+'，含手帐至少需 '+required+'，可用 '+L.hard+'。详见概览。');
+    }
     if(!v||v.start>end){v=prepare(state,rows,L,now);why='建立快照';state.pending=null;}
     const gap=v.last&&state.opts.gap>0&&now-v.last>=state.opts.gap*60000;
     const needed=total(v,rows)+120;
@@ -210,7 +233,12 @@ export function measure(messages,prev=[]){
     let input=0,common=0,matching=true;const hashes=[];
     for(const m of messages){
         const str=JSON.stringify(m), h=fingerprint(str);hashes.push(h);
-        const n=estimate(typeof m.content==='string'?m.content:JSON.stringify(m.content||''));
+        // Binary media is transported as a URL or base64, not as prompt text.
+        const n=Array.isArray(m.content)?m.content.reduce((sum,part)=>{
+            if(typeof part==='string')return sum+estimate(part);
+            if(typeof part?.text==='string')return sum+estimate(part.text);
+            return sum+1000;
+        },0):estimate(typeof m.content==='string'?m.content:JSON.stringify(m.content||''));
         input+=n;matching=matching&&prev[hashes.length-1]===h;
         if(matching)common+=n;
     }

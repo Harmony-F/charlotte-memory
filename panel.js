@@ -55,13 +55,23 @@ export function mount(api){
             },hero,'cm-primary');
             if(ctx.mainApi!=='openai'){note('请在酒馆中选择 Chat Completion 连接。');btn.disabled=true;}
             note('只处理当前聊天的发送副本。原始记录由酒馆保存。');
-            section('本轮上下文');
+            section('本轮上下文 · v0.1.1');
             const box=el('div',null,'cm-box');
-            const n=t?.measured?.input||t?.n||0, cap=t?.L?.cap||o.hard;
+            const n=t?.measured?.input||t?.n||0, cap=s.budget?.L.cap??o.hard;
             const line=el('div',null,'cm-line',box);
-            el('strong',n?'约 '+number(n)+' tokens':'等待本轮请求','',line);
+            el('strong',n?'约 '+number(n)+' tokens':s.budget?'尚未组装请求':'等待本轮请求','',line);
             el('span','上限 '+number(cap),'',line);
-            const bar=el('div',null,'cm-meter',box);el('div',null,'',bar).style.width=Math.min(100,n/cap*100)+'%';
+            const bar=el('div',null,'cm-meter',box);el('div',null,'',bar).style.width=Math.min(100,n/(cap||1)*100)+'%';
+            if(s.budget){
+                const {L,original,processed,media}=s.budget;
+                const fmt=x=>x==null?'未知':number(x);
+                const detail=el('details',null,'',box);
+                detail.open=!t;
+                el('summary','预算明细（估算）','',detail);
+                pairs(detail,[['上下文 / 回复',fmt(L.context)+' / '+fmt(L.reply)],['酒馆传入的输入上限',fmt(L.hook)],
+                    ['手帐上限 / 本轮预留',fmt(o.hard)+' / '+fmt(L.reserve)],['本轮可用',fmt(L.hard)],
+                    ['末条原文 / 处理后',fmt(original)+' / '+fmt(processed)],['末条媒体数',fmt(media)]]);
+            }
             pairs(box,[['关键词索引',s.ready>=rows.length?'就绪':'正在建立'],['保留原文',st.active?number(Math.max(0,rows.length-st.active.start))+' 条':'待生成'],['下一份快照',st.pending?'已准备':'未准备'],['后台整理',!o.profile?'关闭':s.paused?'暂停':'待整理 '+Math.max(0,rows.length-st.cursor)+' 条']]);
             if(s.lastInfo)note(s.lastInfo);
             section('资料与备份');

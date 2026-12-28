@@ -121,7 +121,11 @@ async function before(chat,contextSize,abort,type){
         s.error='历史与酒馆不一致（工具调用或其他扩展改写）。已暂停本轮，请检查扩展或暂停接管。';ui?.refresh();warn(s.error);abort(true);return;
     }
     const rows=sync(s,chat,true),pos=rows.length-1,last=rows[pos];
-    const now=Date.now(),t0=performance.now(),L=limits(st.opts,contextSize,s.overhead);
+    const now=Date.now(),t0=performance.now(),L=limits(st.opts,contextSize,s.overhead,ctx.chatCompletionSettings,last.tokens);
+    pendingRequest=null;
+    s.trace=null;
+    s.budget={L,original:estimate(last.t),processed:last.tokens,media:last.media};
+    if(s.error===s.sendError)s.error='';
     if(st.active){
         // Replacing a turn must not duplicate that turn's transient memory.
         st.active.injections=st.active.injections.filter(e=>e.pos<pos||(!last.u&&e.pos===pos));
@@ -155,7 +159,7 @@ async function before(chat,contextSize,abort,type){
 globalThis.charlotteMemoryBeforeSend=async(...args)=>{
     try{await before(...args);}catch(e){
         report(e);
-        if(current?.state.opts.enabled){args[2]?.(true);warn('本轮已暂停，原文保留。'+e.message);}
+        if(current?.state.opts.enabled){current.sendError=current.error;args[2]?.(true);warn('本轮已暂停，原文保留。'+e.message);}
     }
 };
 function finalPrompt(data){
@@ -163,15 +167,18 @@ function finalPrompt(data){
     if(!p||data.dryRun||!Array.isArray(data.messages||data.chat)||p.s!==current)return;
     const messages=data.messages||data.chat,s=p.s;
     const measured=measure(messages,s.prev);
-    const found=messages.some(m=>typeof m.content==='string'&&m.content.includes(p.marker));
+    const found=messages.some(m=>Array.isArray(m.content)
+        ?m.content.some(part=>typeof part?.text==='string'&&part.text.includes(p.marker))
+        :typeof m.content==='string'&&m.content.includes(p.marker));
     s.trace.measured={...measured,hashes:undefined,found};
     s.trace.profile=data.model||'';
     s.trace.checked=!!data.messages;
     if(data.messages){
         s.prev=measured.hashes;
-        s.overhead=Math.max(0,measured.input-p.len+260);
+        s.overhead=found?Math.max(0,measured.input-p.len+260):0;
         if(!found){s.error='未检测到快照，可能被酒馆预算或预设裁掉。请增加预留量。';warn(s.error);}
-        else if(measured.input>s.trace.L.cap){s.error='最终输入估计超过插件上限，下一轮将增加预留。';warn(s.error);}
+        else if(measured.input>s.trace.L.cap){s.error='最终输入估计超过插件上限，请检查预设和附件。';warn(s.error);}
+        if(!found||measured.input>s.trace.L.cap)s.sendError=s.error;
         pendingRequest=null;
     }
     ui?.refresh();
@@ -222,7 +229,11 @@ async function runJob(s){
     }
 }
 
-function reset(s){s.state.active=null;s.state.pending=null;s.prev=[];s.trace=null;s.lastInfo='下次生成将重建快照';}
+function reset(s){
+    s.state.active=null;s.state.pending=null;s.prev=[];s.trace=null;s.budget=null;s.overhead=0;
+    if(pendingRequest?.s===s)pendingRequest=null;
+    s.lastInfo='下次生成将重建快照';
+}
 function requireSession(){
     if(!current||identity(context())!==current.key)throw Error('请先打开单人聊天');
     return current;
@@ -293,7 +304,7 @@ const api={
         return hit;
     },
     async clear(){
-        const s=requireSession();stopJob();s.state=fresh();s.prev=[];s.trace=null;pendingRequest=null;
+        const s=requireSession();stopJob();s.state=fresh();reset(s);
         s.lastInfo='已移除插件存档，原文仍在酒馆';s.error='';await db.erase(s.key);
     }
 };
